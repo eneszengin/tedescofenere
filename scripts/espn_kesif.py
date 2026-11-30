@@ -100,31 +100,36 @@ def dene(ad, url):
     return bizimkiler
 
 
+def ozet(ad, url):
+    """Tek satirlik ozet: ek notlar sinirli, uzun cikti kesiliyor."""
+    try:
+        kod, veri = None, None
+        for etiket, baslik in BASLIKLAR[1:]:
+            try:
+                kod, veri = al(url, baslik); break
+            except Exception as e:
+                kod = getattr(e, "code", type(e).__name__)
+        if veri is None:
+            print(f"{ad}: BASARISIZ ({kod})"); return
+        ol = veri.get("events", [])
+        biz = [o for o in ol if bizim_mu(o["competitions"][0])]
+        if not biz:
+            print(f"{ad}: HTTP {kod}, {len(ol)} olay, bizimki YOK"); return
+        m = maci_coz(biz[0])
+        print(f"{ad}: {len(ol)} olay, bizimki {len(biz)} | "
+              f"{m['tarih'][:10]} {m['rakip']['ad']} "
+              f"{m['bizim']['skor']}-{m['rakip']['skor']} "
+              f"{m['bizim']['saha']} {m['detay']}")
+    except Exception as e:
+        print(f"{ad}: HATA {type(e).__name__}")
+
+
 def main():
-    print("ESPN kesif — Actions sunucusundan")
-
-    # 1) Tek gun, Super Lig: bilinen mac (29 Kasim, FB 3-0 Erzurumspor)
-    dene("Süper Lig / tek gün 20261129",
-         f"{KOK}/tur.1/scoreboard?dates=20261129")
-
-    # 2) Tek gun, Sampiyonlar Ligi: bilinen mac (25 Kasim, Shakhtar 0-1 FB)
-    dene("Şampiyonlar Ligi / tek gün 20261125",
-         f"{KOK}/uefa.champions/scoreboard?dates=20261125")
-
-    # 3) Tarih araligi destekleniyor mu? Destekliyorsa calisma basina
-    #    lig basina tek istek yeter.
-    dene("Süper Lig / aralık 20261101-20261130",
-         f"{KOK}/tur.1/scoreboard?dates=20261101-20261130")
-
-    # 4) Turkiye Kupasi'nin lig kodu ne? Birkac aday deniyoruz.
-    for kod in ("tur.cup", "tur.1.cup", "tur.turkishcup"):
-        dene(f"Kupa adayı {kod}", f"{KOK}/{kod}/scoreboard?dates=20261101-20261130")
-
-    # 5) Takim fikstur ucu: tum sezonu tek istekte verir mi?
-    dene("Takım fikstürü (tur.1, takım kimliği aşağıdan)",
-         f"{KOK}/tur.1/teams")
-
-    print("\nKesif bitti.")
+    ozet("SAM-tekgun", f"{KOK}/uefa.champions/scoreboard?dates=20261125")
+    ozet("SL-aralik",  f"{KOK}/tur.1/scoreboard?dates=20261101-20261130")
+    ozet("SAM-aralik", f"{KOK}/uefa.champions/scoreboard?dates=20261101-20261130")
+    for kod in ("tur.cup", "tur.ziraat", "tur.turkish.cup", "tur.2"):
+        ozet(f"kupa:{kod}", f"{KOK}/{kod}/scoreboard?dates=20261001-20261130")
 
 
 if __name__ == "__main__":

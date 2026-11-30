@@ -28,4 +28,4 @@ jobs:
           # erişebiliyoruz.
           while IFS= read -r satir; do
             [[ -n "$satir" ]] && echo "::notice title=kesif::$satir"
-          done < <(grep -E '^(---|    )' kesif.log | cut -c1-900 | head -40)
+          done < <(grep -E ':' kesif.log | cut -c1-900 | head -12)
