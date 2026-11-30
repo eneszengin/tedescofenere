@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Gunluk skor guncelleyici — Mackolik arsiv, guncel sezon takim sayfasi.
+Gunluk skor guncelleyici — ESPN acik JSON API.
 
 Her gun calisir. Yaptigi is:
   1. index.html icindeki guncel donem (fb-simdi) satirlarindan, tarihi gecmis
      ama skoru hala null olanlari bulur.
   2. Bekleyen mac yoksa hicbir seye dokunmaz, cikar. Bos commit atmaz.
-  3. Bekleyen varsa Mackolik'in guncel sezon sayfasini tarar, skorlari alir.
+  3. Bekleyen varsa, SADECE o maclarin tarihleri etrafinda ESPN'e sorar.
   4. Skorlari TIRNAK ICINDE yazar, teknik direktor karnesini (mac sayisi ve
      puan ortalamasi) fikstürden yeniden hesaplar, son guncelleme tarihini
      o gune ceker.
   5. Yazmadan once dosyayi dogrular. Dogrulama kalirsa dosyaya dokunmaz.
+
+Kapsam disi: Turkiye Kupasi. ESPN'de o lig yok (tur.cup, tur.ziraat ve
+tur.turkish.cup kodlarinin hepsi 400 donuyor). Kupa maclari fikstüre elle
+girilmeli; betik onlari gorup "ESPN'de yok" diye atlar ve gecer.
 
 Kullanim:
     python scripts/gunluk.py --kuru    # neyin degisecegini gosterir, yazmaz
@@ -19,7 +23,8 @@ Kullanim:
 
 Guvenlik frenleri:
   - Var olan bir skoru asla ezmez, yalnizca null olani doldurur.
-  - Kaynaktan beklenenden az mac donerse yazmaz, hata verir.
+  - Kaynak bir maci "bitti" demeden skorunu yazmaz.
+  - Bir tarihte birden fazla aday cikarsa yazmaz, elle bakilsin diye uyarir.
   - Skorlar tirnaksiz yazilamaz; yazim sonrasi tarama bunu kontrol eder.
   - Teknik direktor degisirse uyarir ama karne satirinin adini kendi
      kafasina gore degistirmez.
@@ -35,7 +40,6 @@ import unicodedata
 from pathlib import Path
 
 import requests
-from bs4 import BeautifulSoup
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -43,42 +47,39 @@ except Exception:
     pass
 
 HEDEF = Path(__file__).resolve().parent.parent / "index.html"
-# Fiksturde olmayan oynanmis mac bulunursa buraya yazilir. Is akisi bu dosyayi
-# gorurse commit'ten SONRA isi kirmizi yakar; GitHub boylece e-posta atar.
-# Commit'lenmez, repoya girmez.
-ISARET_DOSYASI = Path(__file__).resolve().parent.parent / ".yeni-mac-uyarisi"
 HARITA = Path(__file__).resolve().parent.parent / "sitemap.xml"
 DONEM_ID = "fb-simdi"
 BIZ = "Fenerbahçe"
-KALIP = "https://arsiv.mackolik.com/Team/Default.aspx?id=2&season={sezon}"
+BIZ_ESPN = "fenerbah"        # ESPN "Fenerbahce" yaziyor, aksansiz arariz
 
-# Kaynaktan bu sayinin altinda mac donerse sayfa yapisi degismis demektir.
-EN_AZ_MAC = 20
+KOK = "https://site.api.espn.com/apis/site/v2/sports/soccer"
 
+# Sitedeki kulvar kodu -> ESPN lig kodu.
+# Turkiye Kupasi ESPN'de yok: tur.cup / tur.ziraat / tur.turkish.cup hepsi
+# 400 donuyor. O kulvarin maclari elle girilmeli.
+ESPN_LIG = {
+    "SL":  "tur.1",
+    "SAM": "uefa.champions",
+    "ELE": "uefa.champions",
+    "AL":  "uefa.europa",
+    "KON": "uefa.europa.conf",
+}
+
+# Fikstürdeki tarihte mac yoksa kac gun saga sola bakilacak. Gordugumuz
+# kaymalar hep 1 gundu; 2 fazlasiyla yetiyor ve istegi az tutuyor.
+PENCERE = 2
+
+# ESPN sade bir bot User-Agent'ini 403 ile reddediyor, tarayici basligiyla
+# 200 veriyor. Bu olculdu (GitHub Actions uzerinde), tahmin degil.
 BASLIKLAR = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+    "Accept": "application/json",
     "Accept-Language": "tr-TR,tr;q=0.9",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 }
-
-KULVARLAR = [
-    ("Türkiye Süper Kupa", "SK"), ("Süper Kupa", "SK"),
-    ("Türkiye Kupa", "TK"),
-    ("UEFA Şampiyonlar Ligi", "SAM"), ("UEFA Avrupa Ligi", "AL"),
-    ("UEFA Konferans Ligi", "KON"), ("UEFA Kupası", "AL"),
-    ("Türkiye Süper Lig", "SL"), ("Trendyol Süper Lig", "SL"), ("Süper Lig", "SL"),
-    ("Hazırlık", "ATLA"),
-]
-ELEME = re.compile(r"eleme|play\s*-?\s*off|ön eleme", re.I)
 
 AYLAR = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran",
          "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
-
-MAC_DESENI = re.compile(
-    r"(\d{1,2}\.\d{2}\.\d{4})\s+(.{2,40}?)\s*«M(\d+):([^»]*)»\s*(.{2,40}?)\s+"
-    r"(?:\d+-\d+|\d{1,2}\.\d{2}\.\d{4}|$)"
-)
 
 SATIR_DESENI = re.compile(
     r'\["(\d{4}-\d\d-\d\d)","(\w+)","(.)","([^"]*)",(null|"\d+-\d+")((?:,"[^"]*")?)\]'
@@ -87,112 +88,129 @@ SATIR_DESENI = re.compile(
 
 # ---------------------------------------------------------------- kaynak
 
-def sezon_adi(bugun):
-    """Temmuz'dan itibaren yeni sezon. 15.10.2026 -> 2026/2027"""
-    yil = bugun.year if bugun.month >= 7 else bugun.year - 1
-    return f"{yil}/{yil + 1}"
-
-
-def sayfayi_al(url, deneme=5):
-    """Arsiv sunucusu arada 500/502 veriyor; 403 ise sunucu IP'lerine kapi
-    kapatmasi. 403 bazen gecici oldugu icin o da tekrar denenir, ama daha
-    uzun aralikla. Kalici 403'te is kirmizi yanar, sessizce gecilmez."""
-    bekleme = [5, 20, 45, 90]
+def sayfayi_al(url, deneme=4):
+    """ESPN arada 500/503 veriyor, tekrar deniyoruz. 403 gelirse bu
+    neredeyse kesin User-Agent meselesidir (bkz. BASLIKLAR) ve tekrar
+    denemek duzeltmez; acik gerekceyle duruyoruz."""
+    bekleme = [5, 15, 40]
     son = None
     for i in range(deneme):
         try:
-            y = requests.get(url, headers=BASLIKLAR, timeout=45)
+            y = requests.get(url, headers=BASLIKLAR, timeout=30)
             y.raise_for_status()
-            return y.text
+            return y.json()
         except requests.HTTPError as e:
             kod = e.response.status_code if e.response is not None else 0
             son = e
             if kod == 403:
-                print("   (403 — kaynak bu IP'yi reddetti, tekrar denenecek)",
-                      flush=True)
-            elif kod not in (500, 502, 503, 504):
+                raise SystemExit(
+                    "HATA: ESPN 403 verdi. Sade bir User-Agent ile bu olur; "
+                    "BASLIKLAR icindeki tarayici basligi bozulmus olabilir. "
+                    "index.html'e dokunulmadi."
+                )
+            if kod == 400:
+                raise SystemExit(f"HATA: ESPN 400 verdi, adres gecersiz: {url}")
+            if kod not in (500, 502, 503, 504):
                 raise
-        except requests.RequestException as e:
+        except (requests.RequestException, ValueError) as e:
             son = e
         if i < deneme - 1:
-            print(f"   ({bekleme[i]} sn sonra tekrar)", flush=True)
+            print(f"   (sunucu hatasi, {bekleme[i]} sn sonra tekrar)", flush=True)
             time.sleep(bekleme[i])
-
-    if isinstance(son, requests.HTTPError) and son.response is not None \
-            and son.response.status_code == 403:
-        raise SystemExit(
-            "HATA: kaynak 403 veriyor — arsiv.mackolik.com sunucu (veri "
-            "merkezi) IP'lerinden gelen istekleri reddediyor. Bu GitHub "
-            "Actions'tan okunamadigi anlamina gelir; index.html'e "
-            "dokunulmadi. Kaynak degistirmek gerekiyor."
-        )
     raise son
 
 
-def kulvar_kodu(baslik, altbaslik):
-    for anahtar, kod in KULVARLAR:
-        if anahtar.lower() in baslik.lower():
-            if kod in ("SAM", "AL", "KON") and ELEME.search(altbaslik or ""):
-                return "ELE" if kod == "SAM" else kod
-            return kod
-    return None
+def _bizim_mu(takimlar):
+    for t in takimlar:
+        if BIZ_ESPN in (t.get("team", {}).get("displayName") or "").lower():
+            return True
+    return False
 
 
-def sezonu_cek(sezon):
-    """Sezonun oynanmis maclarini dondurur: {tarih: (kulvar, yer, rakip, skor)}"""
-    corba = BeautifulSoup(sayfayi_al(KALIP.format(sezon=sezon)), "html.parser")
+def gunu_cek(lig, gun):
+    """Bir lig ve bir takvim gunu icin Fenerbahce maclarini dondurur.
 
-    for bag in corba.find_all("a", href=re.compile(r"/Mac/\d+")):
-        e = re.search(r"/Mac/(\d+)", bag["href"])
-        if e:
-            bag.string = f"«M{e.group(1)}:{bag.get_text(strip=True)}»"
+    Donen her kayit: (tarih, yer, rakip, skor) — skor BIZIM acimizdan,
+    mac bitmediyse None.
+    """
+    veri = sayfayi_al(f"{KOK}/{lig}/scoreboard?dates={gun:%Y%m%d}")
+    sonuc = []
+    for olay in veri.get("events", []):
+        yarisma = (olay.get("competitions") or [{}])[0]
+        takimlar = yarisma.get("competitors", [])
+        if not _bizim_mu(takimlar):
+            continue
 
-    metin = re.sub(r"\s+", " ", corba.get_text(" "))
-
-    isaretler = []
-    for anahtar, _ in KULVARLAR:
-        for e in re.finditer(re.escape(anahtar), metin):
-            isaretler.append((e.start(), anahtar))
-    for e in re.finditer(r"(Eleme Turu|Play\s*-?\s*Off|Lig Aşaması|Ön Eleme)", metin):
-        isaretler.append((e.start(), "@" + e.group(1)))
-    isaretler.sort()
-
-    def kulvar_bul(konum):
-        baslik = altbaslik = ""
-        for yer, ad in isaretler:
-            if yer > konum:
-                break
-            if ad.startswith("@"):
-                altbaslik = ad[1:]
+        bizim = rakip = None
+        for t in takimlar:
+            if BIZ_ESPN in (t.get("team", {}).get("displayName") or "").lower():
+                bizim = t
             else:
-                baslik, altbaslik = ad, ""
-        return kulvar_kodu(baslik, altbaslik)
-
-    bulunan, toplam = {}, 0
-    for e in MAC_DESENI.finditer(metin):
-        tarih_ham, ev, _mac_id, skor_ham, dep = e.groups()
-        kod = kulvar_bul(e.start())
-        if kod in (None, "ATLA"):
+                rakip = t
+        if not bizim or not rakip:
             continue
 
-        g, a, yil = re.match(r"(\d{1,2})\.(\d{2})\.(\d{4})", tarih_ham).groups()
-        tarih = f"{yil}-{a}-{int(g):02d}"
+        tarih = (olay.get("date") or "")[:10]
+        yer = "İ" if bizim.get("homeAway") == "home" else "D"
+        rakip_ad = rakip.get("team", {}).get("displayName") or "?"
 
-        ev = re.sub(r"\s+", " ", ev).strip(" .,-—–")
-        dep = re.sub(r"\s+", " ", dep).strip(" .,-—–")
-        if BIZ not in (ev, dep):
-            continue
-        toplam += 1
+        durum = (yarisma.get("status") or {}).get("type") or {}
+        skor = None
+        if durum.get("completed") is True:
+            try:
+                skor = f"{int(bizim['score'])}-{int(rakip['score'])}"
+            except (KeyError, TypeError, ValueError):
+                skor = None
+        sonuc.append((tarih, yer, rakip_ad, skor))
+    return sonuc
 
-        s = re.match(r"(\d+)\s*-\s*(\d+)", skor_ham.strip())
-        if not s:
-            continue                                  # henuz oynanmamis
-        g1, g2 = int(s.group(1)), int(s.group(2))
-        bizEv = (ev == BIZ)
-        bulunan[tarih] = (kod, "İ" if bizEv else "D",
-                          dep if bizEv else ev,
-                          f"{g1}-{g2}" if bizEv else f"{g2}-{g1}")
-    return bulunan, toplam
+
+def maci_bul(bekleyen_satir):
+    """Bir fikstür satiri icin ESPN'den skoru arar.
+
+    Once tam tarihte bakar. Bulamazsa +-PENCERE gun tarar ve ayni
+    rakip/saha ile TEK aday varsa onu kabul eder (lig fikstür tarihini
+    oynatmis demektir). Birden fazla aday varsa dokunmaz.
+
+    Doner: (bulunan_tarih, skor) ya da (None, None)
+    """
+    tarih, kulvar, yer, rakip = bekleyen_satir[0], bekleyen_satir[1], \
+        bekleyen_satir[2], bekleyen_satir[3]
+    lig = ESPN_LIG.get(kulvar)
+    if not lig:
+        print(f"   {tarih} {rakip}: '{kulvar}' kulvari ESPN'de yok, atlandi")
+        return None, None
+
+    d0 = dt.date(*map(int, tarih.split("-")))
+    gunler = [d0] + [d0 + dt.timedelta(days=k)
+                     for k in range(-PENCERE, PENCERE + 1) if k != 0]
+
+    gorulen = {}
+    for g in gunler:
+        try:
+            for t, s_yer, s_rakip, skor in gunu_cek(lig, g):
+                gorulen[t] = (s_yer, s_rakip, skor)
+        except SystemExit:
+            raise
+        except Exception as e:
+            print(f"   ({g} cekilemedi: {type(e).__name__})")
+        if tarih in gorulen:
+            break                      # tam tarih bulundu, aramayi uzatma
+        time.sleep(0.4)
+
+    if tarih in gorulen:
+        _yer, _rakip, skor = gorulen[tarih]
+        return (tarih, skor) if skor else (None, None)
+
+    adaylar = [(t, v) for t, v in gorulen.items()
+               if v[0] == yer and ayni_rakip(rakip, v[1]) and v[2]]
+    if len(adaylar) == 1:
+        t, v = adaylar[0]
+        print(f"   {rakip}: tarih kaymis, {tarih} -> {t}")
+        return t, v[2]
+    if len(adaylar) > 1:
+        print(f"   {tarih} {rakip}: birden fazla aday, elle bakilmali")
+    return None, None
 
 
 # ---------------------------------------------------------------- dosya
@@ -318,22 +336,40 @@ def main():
     bugun = dt.date.today()
 
     if args.sinama:
-        sezon = sezon_adi(bugun)
-        print(f"Kaynak sinamasi: {KALIP.format(sezon=sezon)}")
-        bulunan, toplam = sezonu_cek(sezon)
-        print(f"   {toplam} mac goruldu, {len(bulunan)} tanesinin skoru var")
-        if toplam < EN_AZ_MAC:
-            raise SystemExit(
-                f"SINAMA KALDI: yalnizca {toplam} mac dondu. Kaynak bu "
-                f"sunucudan erisilemiyor ya da sayfa yapisi degismis."
-            )
-        son = sorted(bulunan)[-5:]
-        print("   en son skorlar:")
-        for t in son:
-            kod, yer, rakip, skor = bulunan[t]
-            print(f"      {t}  {kod:4} {yer}  {rakip:22} {skor}")
-        print("SINAMA TAMAM — kaynak bu sunucudan okunabiliyor.")
+        # Bilinen iki maci sorar ve beklenen skoru gordugunu dogrular.
+        # Sadece "HTTP 200 geldi" demek yetmez: ayristirma da dogru olmali.
+        sinavlar = [
+            ("tur.1", dt.date(2026, 11, 29), "3-0", "Erzurum"),
+            ("uefa.champions", dt.date(2026, 11, 25), "1-0", "Shakhtar"),
+        ]
+        hepsi_tamam = True
+        for lig, gun, beklenen, rakip_ipucu in sinavlar:
+            print(f"Sinama: {lig} {gun}")
+            try:
+                maclar = gunu_cek(lig, gun)
+            except SystemExit:
+                raise
+            except Exception as e:
+                print(f"   BASARISIZ: {type(e).__name__}: {e}")
+                hepsi_tamam = False
+                continue
+            if not maclar:
+                print("   Fenerbahce maci bulunamadi")
+                hepsi_tamam = False
+                continue
+            for t, yer, rakip, skor in maclar:
+                isaret = "tamam" if skor == beklenen else "FARK"
+                if skor != beklenen:
+                    hepsi_tamam = False
+                print(f"   {t}  {yer}  {rakip:24} {skor}  "
+                      f"(beklenen {beklenen}) {isaret}")
+            time.sleep(0.4)
+        if not hepsi_tamam:
+            raise SystemExit("SINAMA KALDI — kaynak okunamadi ya da "
+                             "ayristirma beklenen skoru vermedi.")
+        print("SINAMA TAMAM — kaynak okunuyor ve dogru ayristiriliyor.")
         return
+
     icerik = io.open(HEDEF, encoding="utf-8").read()
     orijinal = icerik
 
@@ -350,104 +386,36 @@ def main():
     print(f"Guncel donem: {len(satirlar)} satir, "
           f"{sum(1 for s in satirlar if s[4] != 'null')} oynanmis")
 
-    if bekleyen:
-        print(f"Skoru bekleyen {len(bekleyen)} mac:")
-        for t, k, y, r, _s, _l in bekleyen:
-            print(f"   {t}  {k:4} {y}  {r}")
-    else:
-        print("Skoru bekleyen mac yok.")
+    if not bekleyen:
+        # ESPN'e gun gun soruluyor; sorulacak gun yoksa aga hic cikmiyoruz.
+        print("Skoru bekleyen mac yok. Dosyaya dokunulmadi.")
+        return
 
-    # Bekleyen olmasa da kaynagi okuyoruz: fiksturde hic olmayan bir mac
-    # (kupa kurasi, eklenen hazirlik maci) ancak boyle farkedilir.
-    # Gunde bir sayfa, kaynaga yuk degil.
-    sezon = sezon_adi(bugun)
-    print(f"\nKaynak taraniyor: {sezon}")
-    bulunan, toplam = sezonu_cek(sezon)
-    print(f"   {toplam} mac goruldu, {len(bulunan)} tanesinin skoru var")
+    print(f"Skoru bekleyen {len(bekleyen)} mac:")
+    for t, k, y, r, _s, _l in bekleyen:
+        print(f"   {t}  {k:4} {y}  {r}")
 
-    if toplam < EN_AZ_MAC:
-        raise SystemExit(
-            f"HATA: kaynaktan yalnizca {toplam} mac dondu, en az {EN_AZ_MAC} "
-            f"bekleniyordu. Sayfa yapisi degismis olabilir. "
-            f"index.html'e dokunulmadi."
-        )
-
-    # Skorlari yaz. Tarih tutmazsa kaymis fikstürü ara: lig maci oynatinca
-    # bizdeki tarih eskir, satir sonsuza kadar bos kalir.
-    bizdeki = {s[0] for s in satirlar}
-    # Kaydirma adaylari da bu donemle sinirli olmali: onceki hocanin
-    # maclari kaynakta duruyor ve ayni rakiple eslesip yanlis satira
-    # skor yazilmasina yol acabilir. Donem basindan 10 gun oncesine
-    # kadar bakiyoruz (ilk mac geriye kaymis olabilir).
-    _bas = dt.date(*map(int, min(s[0] for s in satirlar).split("-")))
-    _esik = (_bas - dt.timedelta(days=10)).isoformat()
-    serbest = {t: v for t, v in bulunan.items()
-               if t not in bizdeki and t >= _esik}
-
+    print()
     yazilan, eksik, kaydirilan = [], [], []
-    for t, k, y, r, _s, link in bekleyen:
-        hedef_tarih, kaynak = t, bulunan.get(t)
-
-        if kaynak is None:
-            es = kaymis_es(t, k, y, r, serbest)
-            if es is None:
-                eksik.append((t, r))
-                continue
-            hedef_tarih, kaynak = es, serbest.pop(es)
+    for satir in bekleyen:
+        t, k, y, r, _s, link = satir
+        hedef_tarih, skor = maci_bul(satir)
+        if not skor:
+            eksik.append((t, r))
+            continue
+        if hedef_tarih != t:
             kaydirilan.append((t, hedef_tarih, r))
-
-        kod, yer, _rakip_kaynak, skor = kaynak
         eski = f'["{t}","{k}","{y}","{r}",null{link}]'
         yeni_satir = f'["{hedef_tarih}","{k}","{y}","{r}","{skor}"{link}]'
         if eski not in icerik:
             raise SystemExit(f"HATA: {t} satiri yerinde bulunamadi, yazilmadi.")
         icerik = icerik.replace(eski, yeni_satir, 1)
-        not_ = ""
-        if kod != k:
-            not_ += f"  [kulvar farki: kaynak {kod}]"
-        if yer != y:
-            not_ += f"  [saha farki: kaynak {yer}]"
-        yazilan.append((hedef_tarih, r, skor, not_))
-
-    if kaydirilan:
-        print("\nTarihi kaymis mac (fikstur tarihi kaynaga gore duzeltildi):")
-        for eski_t, yeni_t, r in kaydirilan:
-            print(f"   {r:22} {eski_t} -> {yeni_t}")
+        yazilan.append((hedef_tarih, r, skor, ""))
 
     if eksik:
-        print("\nKaynakta skoru henuz olmayanlar (sonraki calismada tekrar denenir):")
+        print("\nSkoru henuz yok (sonraki calismada tekrar denenir):")
         for t, r in eksik:
             print(f"   {t}  {r}")
-
-    # Satirlari tarih sirasina sok: kaydirma siralamayi bozmus olabilir.
-    if kaydirilan:
-        icerik = blogu_sirala(icerik)
-
-    # Kaynakta oynanmis ama fikstürümüzde hic bulunmayan maclar: kupa kurasi
-    # cekilmis ya da hazirlik maci eklenmis olabilir. Elle bakilmasi gerekir.
-    #
-    # Kaynak sezonun TAMAMINI veriyor, biz ise yalnizca gorevdeki hocanin
-    # donemini tutuyoruz. Teknik direktor degisince onceki hocanin maclari
-    # bu blokta degil, kendi setinde kalir; onlari "fikstur disi" sanmamak
-    # icin donem baslangicindan oncesini hic bakmiyoruz.
-    guncel_satirlar = satirlari_oku(blok_al(icerik))
-    donem_basi = min(s[0] for s in guncel_satirlar)
-    bizdeki = {s[0] for s in guncel_satirlar}
-    yeni = {t: v for t, v in bulunan.items()
-            if t not in bizdeki and t >= donem_basi}
-    if yeni:
-        print("\nUYARI: kaynakta oynanmis ama fiksturde olmayan mac var.")
-        print("Bunlar kendiliginden eklenmez, index.html'e elle girilmeli:")
-        for t in sorted(yeni):
-            kod, yer, rakip, skor = yeni[t]
-            print(f'   ["{t}","{kod}","{yer}","{rakip}","{skor}"]')
-        try:
-            io.open(ISARET_DOSYASI, "w", encoding="utf-8").write(
-                "\n".join(f'["{t}","{yeni[t][0]}","{yeni[t][1]}",'
-                          f'"{yeni[t][2]}","{yeni[t][3]}"]'
-                          for t in sorted(yeni)) + "\n")
-        except Exception:
-            pass
 
     if not yazilan:
         print("\nYazilacak yeni skor yok. Dosyaya dokunulmadi.")
@@ -456,6 +424,10 @@ def main():
     print("\nYazilan skorlar:")
     for t, r, skor, not_ in yazilan:
         print(f"   {t}  {r:22} {skor}{not_}")
+
+    # Kaydirma siralamayi bozmus olabilir.
+    if kaydirilan:
+        icerik = blogu_sirala(icerik)
 
     # Karneyi yeniden hesapla
     satirlar = satirlari_oku(blok_al(icerik))

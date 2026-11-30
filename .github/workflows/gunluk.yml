@@ -33,7 +33,7 @@ jobs:
           python-version: "3.12"
 
       - name: Gerekli paketler
-        run: pip install requests beautifulsoup4
+        run: pip install requests
 
       - name: Kaynağa erişimi sına
         if: inputs.sinama
@@ -72,21 +72,3 @@ jobs:
             git pull --rebase origin main || exit 1
           done
           exit 1
-
-      # Fikstürde hiç olmayan oynanmış maç bulunduysa (kupa kurası çekilmiş
-      # olabilir) işi kasten kırmızı yakıyoruz. Skorlar yukarıda zaten
-      # commit'lendi; bu adım sadece GitHub'ın e-posta atmasını sağlıyor.
-      - name: Elle eklenmesi gereken maç var mı
-        if: ${{ !inputs.sinama }}
-        run: |
-          if [[ -f .yeni-mac-uyarisi ]]; then
-            cat .yeni-mac-uyarisi
-            # Her satırı kendi ek notuna yaz, yoksa hangi maç olduğu
-            # yalnızca günlükte kalıyor ve API'den okunamıyor.
-            while IFS= read -r satir; do
-              [[ -n "$satir" ]] && \
-                echo "::error title=Fikstüre elle eklenecek maç::$satir"
-            done < .yeni-mac-uyarisi
-            exit 1
-          fi
-          echo "Fikstür dışı maç yok."
