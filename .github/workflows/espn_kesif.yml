@@ -1,0 +1,31 @@
+name: ESPN keşif (geçici)
+
+# Tek işi var: ESPN'in açık API'si GitHub sunucularından okunabiliyor mu ve
+# JSON'un alan adları ne? Bunu ne container'dan ne de WebFetch'ten
+# öğrenebiliyoruz, ikisi de ESPN'e çıkamıyor. Kaynak değişimi bitince
+# bu iş akışı silinecek.
+#
+# Hiçbir dosyaya yazmaz, commit atmaz.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  kesif:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Keşfi çalıştır
+        run: |
+          set -o pipefail
+          python3 scripts/espn_kesif.py 2>&1 | tee kesif.log || true
+          # Günlüğü API'den okuyabilmek için ek nota taşı: Actions
+          # günlüğünün metnine dışarıdan erişemiyoruz, ek notlara
+          # erişebiliyoruz.
+          while IFS= read -r satir; do
+            [[ -n "$satir" ]] && echo "::notice title=kesif::$satir"
+          done < <(grep -E '^(---|    )' kesif.log | cut -c1-900 | head -40)
