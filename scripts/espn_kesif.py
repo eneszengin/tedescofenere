@@ -23,11 +23,19 @@ except Exception:
 
 KOK = "https://site.api.espn.com/apis/site/v2/sports/soccer"
 BIZ = "fenerbah"          # kucuk harfe cevirip arayacagiz
-BASLIK = {"User-Agent": "tedescofenere-bot (+https://tedescofenere.com)"}
+TARAYICI = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+BASLIKLAR = [
+    ("bot-UA", {"User-Agent": "tedescofenere-bot (+https://tedescofenere.com)"}),
+    ("tarayıcı-UA", {"User-Agent": TARAYICI, "Accept": "application/json",
+                     "Accept-Language": "tr-TR,tr;q=0.9"}),
+    ("tarayıcı-UA + Referer", {"User-Agent": TARAYICI, "Accept": "application/json",
+                               "Referer": "https://www.espn.com/"}),
+]
 
 
-def al(url):
-    istek = urllib.request.Request(url, headers=BASLIK)
+def al(url, baslik=None):
+    istek = urllib.request.Request(url, headers=baslik or BASLIKLAR[0][1])
     with urllib.request.urlopen(istek, timeout=30) as y:
         return y.status, json.loads(y.read().decode("utf-8"))
 
@@ -69,11 +77,18 @@ def maci_coz(olay):
 
 def dene(ad, url):
     print(f"\n--- {ad}")
-    print(f"    {url}")
-    try:
-        kod, veri = al(url)
-    except Exception as e:
-        print(f"    BASARISIZ: {type(e).__name__}: {e}")
+    kod = veri = None
+    for etiket, baslik in BASLIKLAR:
+        try:
+            kod, veri = al(url, baslik)
+            print(f"    {etiket}: HTTP {kod} — OLDU")
+            break
+        except Exception as e:
+            kod_metni = getattr(e, "code", type(e).__name__)
+            print(f"    {etiket}: {kod_metni}")
+            veri = None
+    if veri is None:
+        print("    hicbir baslik ise yaramadi")
         return None
     olaylar = veri.get("events", [])
     print(f"    HTTP {kod}, {len(olaylar)} olay")
