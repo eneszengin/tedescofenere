@@ -1476,7 +1476,13 @@ const DERBILER = ["Beşiktaş", "Galatasaray", "Trabzonspor"];
    - "ozet" : yalnızca maç sayısı ve puan ortalaması bilinir     */
 const ADAYLAR = [];
 
-SETLER.filter(s => s.karsilastir !== false).forEach(s => {
+/* Sıra: önce Tedesco, sonra diğer dönemler yeniden eskiye
+   (görevdeki hoca hemen Tedesco'nun ardından gelir). SETLER'in kendi
+   sırası değişmez; sekmeler ve gece botu ona bakıyor. */
+const KARS_SETLER = SETLER.filter(s => s.karsilastir !== false);
+[ ...KARS_SETLER.filter(s => s.id === "ted-fb"),
+  ...KARS_SETLER.filter(s => s.id !== "ted-fb").reverse()
+].forEach(s => {
   const kisa = s.baslik.split(" · ")[0].split(" ").pop();
   ADAYLAR.push({
     tur:"detay", set:s,
@@ -1495,9 +1501,8 @@ HOCALAR.forEach(([ad, donem, mac, ort, , setId, veriId]) => {
   });
 });
 
-/* ADAYLAR önce SETLER sırasıyla dolar: 0=Tedesco, 1=Kartal 2026, 2=Kuyt.
-   Varsayılanı Tedesco–Kartal tutuyoruz; Kuyt seçili gelse sağ sütun
-   maçı olmadığı için baştan aşağı boş görünürdü. */
+/* ADAYLAR'ın başı: 0=Tedesco, 1=görevdeki hoca, sonra eskiye doğru.
+   Varsayılan Tedesco ile görevdeki hoca. */
 let secili = [0, 1];
 let kapsam = "hepsi";
 
